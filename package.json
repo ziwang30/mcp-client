@@ -11,8 +11,8 @@
     "cli": "node cli.js"
   },
   "keywords": ["mcp", "client"],
-  "author": "",
-  "license": "ISC",
+  "author": "ziwang30",
+  "license": "MIT",
   "type": "commonjs",
   "dependencies": {
     "express": "^5.2.1"
