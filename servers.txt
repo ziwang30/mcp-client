@@ -1,0 +1,9 @@
+# MCP servers to check — one URL per line.
+# Blank lines and lines starting with # are ignored.
+# Edit this list, then run:
+#   node cli.js check --file servers.txt --out results.csv
+
+https://calendarmcp.googleapis.com/mcp/v1
+https://api.githubcopilot.com/mcp/
+https://mcp.notion.com/mcp
+

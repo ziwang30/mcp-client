@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MCP Client</title>
+<style>
+  :root { color-scheme: light dark; --line: #ccc3; --muted: #888; --blue: #0969da; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 1100px; margin: 22px auto; padding: 0 16px; }
+  h1 { margin: 0 0 2px; font-size: 22px; }
+  .sub { color: var(--muted); margin-bottom: 16px; font-size: 13px; }
+  input[type=text], input[type=password], textarea, select {
+    font-family: ui-monospace, Menlo, monospace; font-size: 13px; padding: 7px 9px;
+    border: 1px solid #8884; border-radius: 6px; background: #8881; color: inherit; width: 100%;
+  }
+  textarea { min-height: 64px; resize: vertical; }
+  button { padding: 8px 15px; font-size: 14px; cursor: pointer; border: 1px solid #8885; border-radius: 6px; background: #8881; color: inherit; }
+  button.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+  button:disabled { opacity: .5; cursor: default; }
+  .connbar { display: grid; grid-template-columns: 1fr 240px auto; gap: 8px; align-items: start; }
+  .connbar .full { grid-column: 1 / -1; }
+  .status { font-size: 13px; color: var(--muted); margin-top: 8px; min-height: 18px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; margin-right: 6px; }
+  .badge.ok { background: #1a7f37; color: #fff; }
+  .badge.warn { background: #b08800; color: #fff; }
+  .badge.err { background: #cf222e; color: #fff; }
+  .badge.info { background: var(--blue); color: #fff; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin: 14px 0; }
+  .srvhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .srvhead .name { font-weight: 600; }
+  .layout { display: grid; grid-template-columns: 320px 1fr; gap: 14px; margin-top: 14px; }
+  .panel { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .panel .phead { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); display:flex; justify-content:space-between; align-items:center; gap:8px;}
+  .toollist { max-height: 64vh; overflow-y: auto; }
+  .toolitem { padding: 9px 12px; border-bottom: 1px dashed var(--line); cursor: pointer; }
+  .toolitem:last-child { border-bottom: 0; }
+  .toolitem:hover { background: #8881; }
+  .toolitem.sel { background: #0969da22; }
+  .toolitem .n { font-family: ui-monospace, Menlo, monospace; font-weight: 600; font-size: 13px; word-break: break-all; }
+  .toolitem .d { color: var(--muted); font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .detail { padding: 14px 16px; min-height: 200px; }
+  .field { margin: 10px 0; }
+  .field label { display: block; font-size: 13px; margin-bottom: 4px; }
+  .field .req { color: #cf222e; }
+  .field .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+  .field .checkrow { display: flex; align-items: center; gap: 8px; }
+  .field input[type=checkbox] { width: auto; }
+  pre { background: #0001; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+  details { margin-top: 10px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #ccc; border-top-color: var(--blue); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: middle; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .err-text { color: #cf222e; }
+  .result.iserr { border-left: 3px solid #cf222e; padding-left: 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .filter { margin: 8px 12px; width: calc(100% - 24px); }
+</style>
+</head>
+<body>
+<h1>MCP Client</h1>
+<div class="sub">Enter an MCP server URL (Streamable HTTP), connect, then browse and call its tools. Add a bearer token, or sign in with OAuth if the server requires it.</div>
+
+<div class="card">
+  <div class="connbar">
+    <input type="text" id="url" placeholder="https://your-mcp-server.example/mcp" autocomplete="off" spellcheck="false" />
+    <input type="password" id="token" placeholder="bearer token (optional)" autocomplete="off" />
+    <div style="display:flex; gap:6px;">
+      <button class="primary" id="connect">Connect</button>
+      <button id="disconnect" style="display:none;">Disconnect</button>
+    </div>
+  </div>
+  <div class="status" id="status"></div>
+  <div id="oauthBox"></div>
+</div>
+
+<div id="server"></div>
+
+<script>
+const $ = (q) => document.querySelector(q);
+const state = { connectionId: null, url: null, tools: [], selected: null };
+
+function escape(s) {
+  return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+}
+function setStatus(html) { $('#status').innerHTML = html; }
+
+async function api(pathName, body) {
+  const r = await fetch(pathName, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let data;
+  try { data = await r.json(); } catch { data = { error: `HTTP ${r.status}` }; }
+  data._httpOk = r.ok;
+  return data;
+}
+
+// ---- Connect ----
+
+$('#connect').addEventListener('click', () => doConnect());
+$('#url').addEventListener('keydown', (e) => { if (e.key === 'Enter') doConnect(); });
+$('#token').addEventListener('keydown', (e) => { if (e.key === 'Enter') doConnect(); });
+$('#disconnect').addEventListener('click', doDisconnect);
+
+async function doConnect() {
+  const url = $('#url').value.trim();
+  const token = $('#token').value.trim();
+  if (!url) { setStatus('<span class="err-text">Enter a server URL.</span>'); return; }
+  $('#oauthBox').innerHTML = '';
+  $('#connect').disabled = true;
+  setStatus('<span class="spinner"></span> connecting...');
+
+  const data = await api('/api/connect', { url, token: token || undefined });
+  $('#connect').disabled = false;
+
+  if (data.needAuth) {
+    setStatus(token
+      ? '<span class="err-text">Token rejected.</span> Try OAuth sign-in:'
+      : 'This server requires authorization.');
+    renderOAuthStart(url);
+    return;
+  }
+  if (!data._httpOk || data.error) {
+    setStatus(`<span class="err-text">Connect failed: ${escape(data.error || 'unknown')}</span>`);
+    if (data.rpcError) setStatus(`<span class="err-text">Connect failed: ${escape(JSON.stringify(data.rpcError))}</span>`);
+    return;
+  }
+
+  state.connectionId = data.connectionId;
+  state.url = url;
+  state.tools = data.tools || [];
+  state.selected = null;
+  setStatus(`<span class="badge ok">Connected</span> ${data.usedToken ? '<span class="badge info">authenticated</span>' : ''}`);
+  $('#disconnect').style.display = '';
+  renderServer(data);
+}
+
+async function doDisconnect() {
+  if (state.connectionId) await api('/api/disconnect', { connectionId: state.connectionId });
+  state.connectionId = null; state.tools = []; state.selected = null;
+  $('#server').innerHTML = '';
+  $('#disconnect').style.display = 'none';
+  setStatus('Disconnected.');
+}
+
+// ---- OAuth sign-in (popup flow) ----
+
+const pendingOAuth = {};
+
+function renderOAuthStart(url) {
+  $('#oauthBox').innerHTML = `
+    <div style="margin-top:8px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <button class="primary" id="oauthBtn">Sign in with OAuth</button>
+      <span class="muted">opens a popup to authorize, then connects automatically</span>
+    </div>
+    <div id="oauthStatus" class="status"></div>`;
+  $('#oauthBtn').addEventListener('click', () => startOAuth(url));
+}
+
+async function startOAuth(url, opts = {}) {
+  const st = $('#oauthStatus');
+  st.innerHTML = '<span class="spinner"></span> discovering OAuth metadata...';
+  const body = { url };
+  if (opts.clientId) body.clientId = opts.clientId;
+  if (opts.scope) body.scope = opts.scope;
+  const data = await api('/api/oauth/start', body);
+
+  if (!data._httpOk || data.error) {
+    if (data.needClientId) {
+      const scopes = (data.scopesSupported || []).join(' ');
+      st.innerHTML = `
+        <div style="background:#fff3cd;border:1px solid #d4a700;border-radius:6px;padding:10px;color:#222;">
+          <div style="margin-bottom:6px;">${escape(data.error)}</div>
+          <div style="font-size:11px;color:#555;margin-bottom:6px;">
+            Callback URL to register: <code>${escape(data.redirectUri)}</code>
+            ${data.authorizationServer ? `<br>Authorization server: <code>${escape(data.authorizationServer)}</code>` : ''}
+          </div>
+          <input id="cid" placeholder="client_id from your OAuth app" style="margin-bottom:4px;" />
+          <input id="scp" placeholder="scopes (space-separated)" value="${escape(scopes)}" style="margin-bottom:4px;" />
+          <button class="primary" id="cidGo">Continue sign-in</button>
+        </div>`;
+      $('#cidGo').addEventListener('click', () => startOAuth(url, {
+        clientId: $('#cid').value.trim(),
+        scope: $('#scp').value.trim(),
+      }));
+      return;
+    }
+    st.innerHTML = `<span class="err-text">OAuth start failed: ${escape(data.error || 'unknown')}</span>`;
+    return;
+  }
+
+  pendingOAuth[url] = true;
+  st.innerHTML = `Opening authorization window... (if blocked, <a href="${escape(data.authUrl)}" target="_blank" rel="noopener">click here</a>)`;
+  const win = window.open(data.authUrl, 'mcp_oauth', 'width=620,height=760');
+  if (!win) st.innerHTML = `<span class="err-text">Popup blocked.</span> <a href="${escape(data.authUrl)}" target="_blank" rel="noopener">Open authorization page</a>`;
+}
+
+window.addEventListener('message', async (ev) => {
+  const data = ev.data || {};
+  if (data.status !== 'ok' && data.status !== 'error') return;
+  if (!pendingOAuth[data.mcpUrl]) return;
+  delete pendingOAuth[data.mcpUrl];
+  const st = $('#oauthStatus');
+  if (data.status === 'error') {
+    if (st) st.innerHTML = `<span class="err-text">${escape(data.error || 'unknown')}</span>`;
+    return;
+  }
+  if (st) st.innerHTML = '<span class="spinner"></span> got token, connecting...';
+  $('#token').value = data.token;
+  await doConnect();
+});
+
+// ---- Server + tools rendering ----
+
+function renderServer(data) {
+  const si = data.serverInfo || {};
+  const html = `
+    <div class="card srvhead">
+      <span class="badge ok">Streamable HTTP</span>
+      <span class="name">${escape(si.name || '(unnamed server)')}</span>
+      <span class="muted">${escape(si.version || '')}</span>
+      ${data.protocolVersion ? `<span class="muted">· protocol ${escape(data.protocolVersion)}</span>` : ''}
+      <span class="muted">· ${state.tools.length} tool(s)</span>
+    </div>
+    <div class="layout">
+      <div class="panel">
+        <div class="phead"><span>Tools</span><button id="refreshTools" style="padding:3px 9px;font-size:12px;">Refresh</button></div>
+        <input class="filter" id="toolFilter" placeholder="filter tools..." />
+        <div class="toollist" id="toollist"></div>
+      </div>
+      <div class="panel">
+        <div class="phead"><span>Detail</span></div>
+        <div class="detail" id="detail"><div class="muted">Select a tool on the left to call it.</div></div>
+      </div>
+    </div>`;
+  $('#server').innerHTML = html;
+  $('#refreshTools').addEventListener('click', refreshTools);
+  $('#toolFilter').addEventListener('input', (e) => renderToolList(e.target.value));
+  renderToolList('');
+}
+
+function renderToolList(filter) {
+  const f = (filter || '').toLowerCase();
+  const list = state.tools.filter((t) =>
+    !f || t.name.toLowerCase().includes(f) || (t.description || '').toLowerCase().includes(f));
+  const el = $('#toollist');
+  if (!list.length) { el.innerHTML = '<div class="toolitem muted">No tools.</div>'; return; }
+  el.innerHTML = list.map((t) => {
+    const sel = state.selected && state.selected.name === t.name ? ' sel' : '';
+    return `<div class="toolitem${sel}" data-name="${escape(t.name)}">
+      <div class="n">${escape(t.name)}</div>
+      <div class="d">${escape(t.description || '')}</div>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('.toolitem[data-name]').forEach((node) => {
+    node.addEventListener('click', () => selectTool(node.getAttribute('data-name')));
+  });
+}
+
+async function refreshTools() {
+  const data = await api('/api/tools', { connectionId: state.connectionId });
+  if (data.connectionGone) { setStatus('<span class="err-text">Connection expired. Reconnect.</span>'); return; }
+  state.tools = data.tools || [];
+  renderToolList($('#toolFilter') ? $('#toolFilter').value : '');
+}
+
+function selectTool(name) {
+  state.selected = state.tools.find((t) => t.name === name) || null;
+  renderToolList($('#toolFilter').value);
+  renderDetail();
+}
+
+// ---- Form generation from inputSchema ----
+
+function renderDetail() {
+  const t = state.selected;
+  if (!t) return;
+  const schema = t.inputSchema || t.input_schema || { type: 'object', properties: {} };
+  const props = schema.properties || {};
+  const required = new Set(schema.required || []);
+  const keys = Object.keys(props);
+
+  let fields;
+  if (!keys.length) {
+    fields = '<div class="muted">This tool takes no arguments.</div>';
+  } else {
+    fields = keys.map((key) => fieldHtml(key, props[key], required.has(key))).join('');
+  }
+
+  $('#detail').innerHTML = `
+    <div style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:15px;word-break:break-all;">${escape(t.name)}</div>
+    ${t.description ? `<div class="muted" style="margin:6px 0 4px;">${escape(t.description)}</div>` : ''}
+    <form id="callForm" onsubmit="return false;">${fields}</form>
+    <div style="margin-top:10px;"><button class="primary" id="callBtn">Call tool</button></div>
+    <div id="callOut" style="margin-top:12px;"></div>`;
+  $('#callBtn').addEventListener('click', callTool);
+}
+
+function fieldType(spec) {
+  let ty = spec.type;
+  if (Array.isArray(ty)) ty = ty.find((x) => x !== 'null') || ty[0];
+  if (!ty && spec.enum) ty = 'string';
+  return ty || 'string';
+}
+
+function fieldHtml(key, spec, isReq) {
+  spec = spec || {};
+  const ty = fieldType(spec);
+  const hint = [spec.description, spec.default !== undefined ? `default: ${JSON.stringify(spec.default)}` : null]
+    .filter(Boolean).join(' · ');
+  const label = `<label>${escape(key)}${isReq ? ' <span class="req">*</span>' : ''} <span class="hint">${escape(ty)}${hint ? ' — ' + escape(hint) : ''}</span></label>`;
+  const id = `f_${key}`;
+  let control;
+
+  if (Array.isArray(spec.enum)) {
+    const opts = (isReq ? [] : ['']).concat(spec.enum)
+      .map((v) => `<option value="${escape(v)}">${escape(v === '' ? '(none)' : v)}</option>`).join('');
+    control = `<select id="${id}" data-key="${escape(key)}" data-kind="enum">${opts}</select>`;
+  } else if (ty === 'boolean') {
+    const def = spec.default === true ? 'checked' : '';
+    control = `<div class="checkrow"><input type="checkbox" id="${id}" data-key="${escape(key)}" data-kind="boolean" ${def}/> <span class="muted">true / false</span></div>`;
+  } else if (ty === 'number' || ty === 'integer') {
+    const def = spec.default !== undefined ? `value="${escape(spec.default)}"` : '';
+    control = `<input type="text" inputmode="decimal" id="${id}" data-key="${escape(key)}" data-kind="${ty}" placeholder="${escape(ty)}" ${def}/>`;
+  } else if (ty === 'object' || ty === 'array') {
+    const def = spec.default !== undefined ? escape(JSON.stringify(spec.default, null, 2)) : '';
+    control = `<textarea id="${id}" data-key="${escape(key)}" data-kind="json" placeholder='${ty === 'array' ? '[]' : '{}'} (JSON)'>${def}</textarea>`;
+  } else {
+    // string and unknown
+    const long = (spec.description || '').length > 80 || spec.format === 'textarea';
+    const def = spec.default !== undefined ? escape(spec.default) : '';
+    control = long
+      ? `<textarea id="${id}" data-key="${escape(key)}" data-kind="string">${def}</textarea>`
+      : `<input type="text" id="${id}" data-key="${escape(key)}" data-kind="string" value="${def}"/>`;
+  }
+  return `<div class="field">${label}${control}</div>`;
+}
+
+function collectArgs() {
+  const form = $('#callForm');
+  const args = {};
+  const errors = [];
+  form.querySelectorAll('[data-key]').forEach((el) => {
+    const key = el.getAttribute('data-key');
+    const kind = el.getAttribute('data-kind');
+    if (kind === 'boolean') { args[key] = el.checked; return; }
+    const raw = el.value;
+    if (raw === '' || raw == null) return; // omit empty -> let server apply defaults / required check
+    if (kind === 'number' || kind === 'integer') {
+      const n = Number(raw);
+      if (Number.isNaN(n)) { errors.push(`${key}: not a valid number`); return; }
+      args[key] = kind === 'integer' ? Math.trunc(n) : n;
+    } else if (kind === 'json') {
+      try { args[key] = JSON.parse(raw); } catch (e) { errors.push(`${key}: invalid JSON (${e.message})`); }
+    } else {
+      args[key] = raw;
+    }
+  });
+  return { args, errors };
+}
+
+async function callTool() {
+  const out = $('#callOut');
+  const { args, errors } = collectArgs();
+  if (errors.length) {
+    out.innerHTML = `<div class="err-text">${errors.map(escape).join('<br>')}</div>`;
+    return;
+  }
+  out.innerHTML = '<span class="spinner"></span> calling...';
+  const data = await api('/api/call', { connectionId: state.connectionId, name: state.selected.name, arguments: args });
+
+  if (data.connectionGone || data.sessionExpired) {
+    out.innerHTML = `<div class="err-text">${escape(data.error || 'Connection lost. Reconnect.')}</div>`;
+    return;
+  }
+  if (data.needAuth) {
+    out.innerHTML = `<div class="err-text">${escape(data.error || 'Authorization required. Reconnect.')}</div>`;
+    return;
+  }
+  if (data.rpcError) {
+    out.innerHTML = `<div class="result iserr"><b class="err-text">JSON-RPC error</b><pre>${escape(JSON.stringify(data.rpcError, null, 2))}</pre></div>`;
+    return;
+  }
+  if (!data._httpOk || data.error) {
+    out.innerHTML = `<div class="err-text">Call failed: ${escape(data.error || 'unknown')}</div>${data.body ? `<pre>${escape(data.body)}</pre>` : ''}`;
+    return;
+  }
+  out.innerHTML = renderResult(data);
+}
+
+function renderResult(data) {
+  const result = data.result || {};
+  const isErr = data.isError;
+  const content = Array.isArray(result.content) ? result.content : [];
+  let blocks = content.map(renderBlock).join('');
+  if (!blocks) {
+    // Some tools return structuredContent or a bare result.
+    if (result.structuredContent) blocks = `<pre>${escape(JSON.stringify(result.structuredContent, null, 2))}</pre>`;
+    else blocks = '<div class="muted">(empty result)</div>';
+  }
+  const raw = `<details><summary>Raw JSON-RPC response</summary><pre>${escape(JSON.stringify(data.raw, null, 2))}</pre></details>`;
+  return `<div class="result ${isErr ? 'iserr' : ''}">
+    ${isErr ? '<div class="badge err">tool reported error</div>' : ''}
+    ${blocks}
+    ${raw}
+  </div>`;
+}
+
+function renderBlock(b) {
+  if (!b || typeof b !== 'object') return `<pre>${escape(JSON.stringify(b, null, 2))}</pre>`;
+  if (b.type === 'text') return `<pre>${escape(b.text || '')}</pre>`;
+  if (b.type === 'image' && b.data) return `<img alt="image result" style="max-width:100%;border-radius:6px;" src="data:${escape(b.mimeType || 'image/png')};base64,${escape(b.data)}"/>`;
+  if (b.type === 'audio' && b.data) return `<audio controls src="data:${escape(b.mimeType || 'audio/mpeg')};base64,${escape(b.data)}"></audio>`;
+  if (b.type === 'resource' && b.resource) {
+    const r = b.resource;
+    if (r.text) return `<div class="muted">resource: ${escape(r.uri || '')}</div><pre>${escape(r.text)}</pre>`;
+    return `<div class="muted">resource: ${escape(r.uri || '')} (${escape(r.mimeType || 'binary')})</div>`;
+  }
+  return `<pre>${escape(JSON.stringify(b, null, 2))}</pre>`;
+}
+</script>
+</body>
+</html>

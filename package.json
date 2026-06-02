@@ -1,0 +1,20 @@
+{
+  "name": "mcp-client",
+  "version": "1.0.0",
+  "description": "Web-based MCP client: connect to any MCP server URL (Streamable HTTP), browse tools, and call them.",
+  "main": "server.js",
+  "bin": {
+    "mcp-client": "cli.js"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "cli": "node cli.js"
+  },
+  "keywords": ["mcp", "client"],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "express": "^5.2.1"
+  }
+}
